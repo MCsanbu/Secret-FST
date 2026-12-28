@@ -1,0 +1,171 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>考场时钟</title>
+<style>
+:root{--bg:#12382e;--fg:#f2f5ea;--dim:#a9c2b4;--line:#3b6256;--hl:#ffd45c;--bad:#ff8275;color-scheme:dark}
+.light{--bg:#fff;--fg:#15201c;--dim:#52645c;--line:#c5d1cb;--hl:#9a5b00;--bad:#c4231a;color-scheme:light}
+*{box-sizing:border-box;margin:0}
+body{background:var(--bg);color:var(--fg);font-family:system-ui,"PingFang SC","Microsoft YaHei",sans-serif;min-height:100vh;display:flex;flex-direction:column;align-items:center;justify-content:center;gap:2vh;padding:2vh 3vw;text-align:center}
+.num{font-variant-numeric:tabular-nums;font-weight:700;line-height:1.05;white-space:nowrap}
+#date{font-size:clamp(16px,3vh,36px);color:var(--dim)}
+#clock{font-size:min(19vw,28vh)}
+#timer{width:100%;border-top:2px solid var(--line);padding-top:2vh}
+#title{font-size:clamp(24px,6vh,72px);outline:none;font-weight:600}
+#left{font-size:min(15vw,23vh)}
+#info{font-size:clamp(16px,3vh,32px);color:var(--dim)}
+#bar{height:1.4vh;background:var(--line);margin:1.5vh auto;width:90%}
+#fill{height:100%;width:100%;background:currentColor}
+.warn #left,.warn #bar{color:var(--hl)}
+.bad #left,.bad #bar{color:var(--bad)}
+.over #left{animation:blink 1s steps(2) 10}
+@keyframes blink{50%{opacity:.2}}
+@media(prefers-reduced-motion:reduce){.over #left{animation:none}}
+#note{font-size:clamp(18px,3.5vh,40px);outline:none;min-width:50%;color:var(--hl)}
+#note:empty::before{content:"点这里写考场提示（如：请先填写姓名）";color:var(--dim);opacity:.6}
+#panel{display:flex;flex-wrap:wrap;gap:8px;justify-content:center;align-items:center;transition:opacity .4s}
+button,input{font:inherit;font-size:16px;color:var(--fg);background:transparent;border:1px solid var(--line);border-radius:6px;padding:7px 12px}
+button{cursor:pointer}button:hover{background:var(--line)}
+input[type=number]{width:68px}
+.idle #panel{opacity:0;pointer-events:none}
+.idle{cursor:none}
+body:not(.cd) #timer,body:not(.cd) #panel>:not(.always){display:none}
+body:not(.cd) #clock{font-size:min(19vw,45vh)}
+#timer{position:fixed;top:2vh;right:2vw;width:max(220px,28vw);padding:1.5vh 1vw;border:2px solid var(--line);border-radius:10px;background:var(--bg)}
+#title{font-size:clamp(16px,3.2vh,36px)}
+#left{font-size:min(max(44px,5.6vw),11vh)}
+#info{font-size:clamp(13px,2.2vh,22px)}
+#bar{height:.8vh;margin:1vh auto}
+body.cd{padding-top:26vh}
+body.cd #clock{font-size:min(19vw,34vh)}
+.idle #note:empty:not(:focus){visibility:hidden}
+</style>
+</head>
+<body>
+<div id="date"></div>
+<div id="clock" class="num"></div>
+<div id="timer">
+  <div id="title" contenteditable="plaintext-only">数学限时练习</div>
+  <div id="left" class="num"></div>
+  <div id="bar"><div id="fill"></div></div>
+  <div id="info"></div>
+</div>
+<div id="note" contenteditable="plaintext-only"></div>
+<div id="panel">
+  <button id="show" class="always">显示倒计时</button>
+  <label><input id="h" type="number" min="0" max="23" value="0"> 时</label>
+  <label><input id="m" type="number" min="0" max="999" value="45"> 分</label>
+  <label><input id="s" type="number" min="0" max="59" value="0"> 秒</label>
+  <button data-set="10">10分钟</button><button data-set="45">45分钟</button><button data-set="90">90分钟</button><button data-set="120">120分钟</button>
+  <label>或到点结束 <input id="endAt" type="time"></label>
+  <button id="go">开始</button>
+  <button id="reset">重置</button>
+  <button id="plus">加1分钟</button>
+  <button id="minus">减1分钟</button>
+  <button id="sound">提示音：开</button>
+  <button id="theme" class="always">白底/黑板</button>
+  <button id="full" class="always">全屏</button>
+</div>
+<script>
+const $=id=>document.getElementById(id);
+const pad=n=>String(n).padStart(2,'0');
+const hms=t=>pad(Math.floor(t/3600))+':'+pad(Math.floor(t/60)%60)+':'+pad(t%60);
+const clockOf=d=>pad(d.getHours())+':'+pad(d.getMinutes());
+let total=2700000, remain=total, end=0, running=false, sound=true, last=Infinity, audio, lock;
+
+function inputMs(){return (( +$('h').value||0)*3600+(+$('m').value||0)*60+(+$('s').value||0))*1000}
+function load(ms){running=false;total=remain=Math.max(0,ms);last=Infinity;document.body.classList.remove('over');render()}
+
+function beep(times){
+  if(!sound||!audio)return;
+  for(let i=0;i<times;i++){
+    const o=audio.createOscillator(),g=audio.createGain(),t=audio.currentTime+i*.45;
+    o.frequency.value=880;g.gain.setValueAtTime(.4,t);g.gain.exponentialRampToValueAtTime(.001,t+.35);
+    o.connect(g).connect(audio.destination);o.start(t);o.stop(t+.36);
+  }
+}
+async function keepAwake(){try{lock=await navigator.wakeLock.request('screen')}catch(e){}}
+
+function render(){
+  const now=new Date();
+  $('clock').textContent=clockOf(now)+':'+pad(now.getSeconds());
+  $('date').textContent=now.toLocaleDateString('zh-CN',{year:'numeric',month:'long',day:'numeric',weekday:'long'});
+  if(running){
+    remain=Math.max(0,end-Date.now());
+    const sec=Math.ceil(remain/1000);
+    if(last>300&&sec<=300&&sec>60)beep(1);
+    if(last>60&&sec<=60&&sec>0)beep(2);
+    last=sec;
+    if(!remain){running=false;beep(5);document.body.classList.add('over')}
+  }
+  const sec=Math.ceil(remain/1000);
+  $('left').textContent=hms(sec);
+  $('fill').style.width=(total?remain/total*100:0)+'%';
+  $('timer').className=sec<=60&&total?'bad':sec<=300&&total>300000?'warn':'';
+  $('info').textContent=!remain&&total?'时间到，请停笔':running?'结束时间 '+clockOf(new Date(end)):remain<total?'已暂停':'等待开始';
+  $('go').textContent=running?'暂停':remain<total&&remain?'继续':'开始';
+}
+
+function toggle(){
+  audio=audio||new (window.AudioContext||window.webkitAudioContext)();audio.resume();keepAwake();
+  if(running){remain=Math.max(0,end-Date.now());running=false}
+  else{
+    if(!remain)load(total);
+    if(!remain)return;
+    end=Date.now()+remain;running=true;
+  }
+  render();
+}
+function adjust(ms){
+  if(!remain)return;
+  remain=Math.max(1000,remain+ms);total=Math.max(total,remain);
+  if(running)end=Date.now()+remain;
+  last=Math.ceil(remain/1000);render();
+}
+const busy=()=>running&&!confirm('倒计时进行中，确定要覆盖吗？');
+
+$('show').onclick=e=>{e.target.textContent=document.body.classList.toggle('cd')?'隐藏倒计时':'显示倒计时'};
+$('go').onclick=toggle;
+$('reset').onclick=()=>{if(!busy())load(total)};
+$('plus').onclick=()=>adjust(60000);
+$('minus').onclick=()=>adjust(-60000);
+['h','m','s'].forEach(id=>$(id).onchange=()=>{if(!busy())load(inputMs())});
+document.querySelectorAll('[data-set]').forEach(b=>b.onclick=()=>{
+  if(busy())return;
+  $('h').value=0;$('m').value=b.dataset.set;$('s').value=0;load(inputMs());
+});
+$('endAt').onchange=e=>{
+  if(!e.target.value||busy())return;
+  const [h,m]=e.target.value.split(':'),d=new Date();d.setHours(h,m,0,0);
+  if(d<=Date.now()){alert('这个时间已经过了');return}
+  load(d-Date.now());toggle();
+};
+$('sound').onclick=e=>{sound=!sound;e.target.textContent='提示音：'+(sound?'开':'关')};
+const save=()=>{try{localStorage.setItem('examClock',JSON.stringify({t:$('title').textContent,n:$('note').textContent,l:document.body.classList.contains('light')}))}catch(e){}};
+$('theme').onclick=()=>{document.body.classList.toggle('light');save()};
+$('title').oninput=$('note').oninput=save;
+$('full').onclick=()=>document.fullscreenElement?document.exitFullscreen():document.documentElement.requestFullscreen();
+
+let idle;
+function wake(){
+  document.body.classList.remove('idle');clearTimeout(idle);
+  idle=setTimeout(()=>{if(document.activeElement.tagName!=='INPUT')document.body.classList.add('idle')},4000);
+}
+wake();
+['mousemove','mousedown','keydown','touchstart'].forEach(ev=>addEventListener(ev,wake));
+addEventListener('mouseup',()=>{if(document.activeElement.tagName==='BUTTON')document.activeElement.blur()});
+addEventListener('keydown',e=>{
+  if(e.target.isContentEditable||e.target.tagName==='INPUT'||e.target.tagName==='BUTTON')return;
+  if(e.code==='Space'&&document.body.classList.contains('cd')){e.preventDefault();toggle()}
+  if(e.key==='f')$('full').click();
+});
+addEventListener('beforeunload',e=>{if(running)e.preventDefault()});
+document.addEventListener('visibilitychange',()=>{if(!document.hidden)keepAwake()});
+
+try{const d=JSON.parse(localStorage.getItem('examClock'));if(d){$('title').textContent=d.t;$('note').textContent=d.n;document.body.classList.toggle('light',d.l)}}catch(e){}
+render();setInterval(render,200);
+</script>
+</body>
+</html>
